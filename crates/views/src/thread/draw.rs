@@ -1281,13 +1281,20 @@ impl ThreadPage {
         let view = cx.entity();
         let between: TextBetween = Rc::new(move |from, to, cx| {
             let this = view.read(cx);
+            let mut out = Vec::new();
+            if from <= 1 && !this.model.title().is_empty() {
+                out.push(
+                    format!("{} #{}", crate::bits::code_title_text(this.model.title()), this.subject.number).into(),
+                );
+            }
             let place = |order: u64| ((order & !NEW_SIDE) >> PART) as usize;
             let rows = place(from)..=place(to);
             let text = |index: usize| match this.rows.get(index) {
                 Some(Row::Block(at, block)) => this.block_text(index, *at, *block, from, to, cx),
                 _ => vec![],
             };
-            rows.flat_map(text).collect()
+            out.extend(rows.flat_map(text));
+            out
         });
         let list = keep_selection("conversation", between, list);
         // The list has the whole width, so that the wheel works everywhere.

@@ -82,23 +82,29 @@ pub fn find(text: &str, before: Option<char>, links: &[Autolink]) -> Vec<(Range<
     found
 }
 
-/// Plain text, such as a commit message or a description, with its links.
+/// Plain selectable text, such as a commit message or a description, with its links.
 pub fn plain(id: impl Into<ElementId>, text: String, account: u64, repo: &str, cx: &App) -> AnyElement {
     let found = of(account, repo, cx).map(|links| find(&text, None, &links)).unwrap_or_default();
+    let id = id.into();
     if found.is_empty() {
-        return SharedString::from(text).into_any_element();
+        return ui::RichText::plain(id, 0, text).into_any_element();
     }
     let blue = HighlightStyle { color: Some(color(cx.palette().fg_link)), ..Default::default() };
     let marks: Vec<_> = found.iter().map(|(range, _)| (range.clone(), blue)).collect();
-    let (ranges, urls): (Vec<_>, Vec<_>) = found.into_iter().unzip();
-    InteractiveText::new(id, StyledText::new(text).with_highlights(marks))
-        .on_click(ranges, move |at, window, cx| {
-            if window.modifiers().alt {
-                cx.write_to_clipboard(ClipboardItem::new_string(urls[at].to_string()));
-            } else {
-                open_link(account, &urls[at], window.modifiers().secondary(cx), cx)
-            }
-        })
+    let links: Rc<[(Range<usize>, SharedString)]> =
+        found.into_iter().map(|(range, url)| (range, url.into())).collect::<Vec<_>>().into();
+    let styled = StyledText::new(text.clone()).with_highlights(marks);
+    ui::RichText::styled(id, 0, text, styled)
+        .with_links(
+            links,
+            Rc::new(move |url, background, window, cx| {
+                if window.modifiers().alt {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                } else {
+                    open_link(account, url, background, cx)
+                }
+            }),
+        )
         .into_any_element()
 }
 

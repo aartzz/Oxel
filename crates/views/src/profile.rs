@@ -609,7 +609,7 @@ impl ProfilePage {
                             .text_size(px(24.))
                             .line_height(px(30.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(profile.shown_name().to_string()),
+                            .child(ui::RichText::plain("profile-name", 1, profile.shown_name().to_string())),
                     )
                     .child(
                         hstack(6.)
@@ -618,8 +618,14 @@ impl ProfilePage {
                             .line_height(px(26.))
                             .font_weight(FontWeight::LIGHT)
                             .text_color(color(p.fg_muted))
-                            .child(profile.login.clone())
-                            .children(profile.pronouns.clone().filter(|t| !t.is_empty()).map(|t| format!("· {t}"))),
+                            .child(ui::RichText::plain("profile-login", 2, profile.login.clone()))
+                            .children(
+                                profile
+                                    .pronouns
+                                    .clone()
+                                    .filter(|t| !t.is_empty())
+                                    .map(|t| ui::RichText::plain("profile-pronouns", 3, format!("· {t}"))),
+                            ),
                     ),
             )
             .children(status)

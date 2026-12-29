@@ -984,7 +984,11 @@ impl InboxView {
         let weight = if unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
         let place = div().text_size(px(12.)).line_height(px(18.)).text_color(color(p.fg_muted)).truncate().child(place);
         let hovered = target(t).ok();
-        let title = div().truncate().font_weight(weight).child(t.title.clone());
+        let title = div().truncate().font_weight(weight).child(ui::RichText::plain(
+            ("inbox-title", t.id.parse::<usize>().unwrap_or(0)),
+            0,
+            t.title.clone(),
+        ));
         let title = match hovered.as_ref().and_then(cards::of) {
             Some(subject @ Subject::Thread { .. }) => cards::pointed(title, t.account, subject),
             _ => title,

@@ -883,12 +883,10 @@ impl RepoList {
     }
 
     fn roomy(&self, index: usize, item: &ListItem, now: i64, cx: &mut Context<Self>) -> Div {
-        let title = div()
-            .max_w_full()
-            .text_size(px(16.))
-            .line_height(px(24.))
-            .font_weight(FontWeight::MEDIUM)
-            .child(code_title(&item.title, cx));
+        let title =
+            div().max_w_full().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM).child(
+                crate::bits::code_title_rich(("row-title", index), index as u64, &item.title, None, None, None, cx),
+            );
         let labels = self.labels(index, item, cx);
         div()
             .flex_1()
@@ -931,7 +929,15 @@ impl RepoList {
             .flex_1()
             .min_w_0()
             .h(px(36.))
-            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(code_title(&item.title, cx)))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(crate::bits::code_title_rich(
+                ("row-title-compact", index),
+                index as u64,
+                &item.title,
+                None,
+                None,
+                None,
+                cx,
+            )))
             .children(self.many.read(cx).clock(index, cx))
             .children(self.draft_tag(item, p))
             .child(

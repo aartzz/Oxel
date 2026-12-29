@@ -31,8 +31,8 @@ use super::{
 use crate::{
     Page, Route, SettingsChanged,
     bits::{
-        code_title_text, code_title_with_find, face, grouped, gutter, hstack, label_chip, leads_to, login, page_column,
-        page_room, strong, tag, vstack,
+        code_title_text, face, grouped, gutter, hstack, label_chip, leads_to, login, page_column, page_room, strong,
+        tag, vstack,
     },
     cards::{self, Subject},
     code::SendComment,
@@ -706,7 +706,9 @@ impl DiscussionPage {
             Some(FindHit::Title(occ)) => Some(*occ),
             _ => None,
         };
-        let title = div().text_size(px(26.)).line_height(px(34.)).child(code_title_with_find(
+        let title = div().text_size(px(26.)).line_height(px(34.)).child(crate::bits::code_title_rich(
+            "discussion-title-text",
+            1,
             &d.title,
             Some(d.number),
             title_needle,

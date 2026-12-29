@@ -160,6 +160,43 @@ pub fn code_title_with_find(
     StyledText::new(text).with_highlights(marks).with_font_family_overrides(fonts)
 }
 
+/// Selectable version of [`code_title_with_find`], keeping rounded inline code backgrounds.
+pub fn code_title_rich(
+    id: impl Into<ElementId>,
+    order: u64,
+    title: &str,
+    number: Option<u64>,
+    needle: Option<&str>,
+    current: Option<usize>,
+    cx: &App,
+) -> ui::RichText {
+    let (mut text, spans) = code_spans(title);
+    let title_len = text.len();
+    let quiet = number.map(|number| {
+        let start = text.len();
+        text.push_str(&if start == 0 { format!("#{number}") } else { format!(" #{number}") });
+        let style = HighlightStyle {
+            color: Some(color(cx.palette().fg_muted)),
+            font_weight: Some(FontWeight::NORMAL),
+            ..Default::default()
+        };
+        (start..text.len(), style)
+    });
+    let look = cx.look();
+    let p = cx.palette();
+    let fonts: Vec<_> = spans.iter().map(|at| (at.clone(), look.code_font.clone())).collect();
+    let marks: Vec<_> = quiet.into_iter().collect();
+    let marks: Vec<_> = match needle.filter(|n| !n.is_empty()) {
+        Some(needle) => {
+            let hits = crate::find::highlights(&text[..title_len], needle, current, p);
+            combine_highlights(marks, hits).collect()
+        }
+        None => marks,
+    };
+    let styled = StyledText::new(text.clone()).with_highlights(marks).with_font_family_overrides(fonts);
+    ui::RichText::styled(id, order, text, styled).with_code(spans)
+}
+
 /// A number with commas: `1,234`.
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();

@@ -178,15 +178,22 @@ impl BranchesPage {
                                     .text_color(color(p.fg_accent))
                                     .font_family(cx.look().code_font.clone())
                                     .text_size(px(12.))
-                                    .cursor_pointer()
                                     .hover(|s| s.underline())
-                                    .on_click(move |e, _, cx| {
+                                    .child({
+                                        let url: SharedString = code_route.url().into();
+                                        let range = 0..b.name.len();
                                         let r = code_route.clone();
-                                        hub(cx)
-                                            .clone()
-                                            .update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
-                                    })
-                                    .child(b.name.clone()),
+                                        ui::RichText::plain(("branch-text", idx), idx as u64, b.name.clone())
+                                            .with_links(
+                                                std::rc::Rc::from([(range, url)]),
+                                                std::rc::Rc::new(move |_, background, _, cx| {
+                                                    let r = r.clone();
+                                                    hub(cx)
+                                                        .clone()
+                                                        .update(cx, |h, cx| h.open(account, r, background, cx));
+                                                }),
+                                            )
+                                    }),
                             )
                             .when(is_default, |d| d.child(tag("Default", p.fg_muted, p.border_default)))
                             .when(self.protected.contains(&b.name), |d| {

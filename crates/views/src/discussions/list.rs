@@ -27,8 +27,8 @@ use super::{FRESH, NARROW_AT, emoji_tile, filter, with};
 use crate::{
     Page, Route, SettingsChanged,
     bits::{
-        code_title, grouped, heading, hstack, icon_button, label_chip, leads_to, login, page_column, strong,
-        subheading, tag, vstack,
+        grouped, heading, hstack, icon_button, label_chip, leads_to, login, page_column, strong, subheading, tag,
+        vstack,
     },
     cards::{self, Subject},
     hub,
@@ -565,12 +565,17 @@ impl DiscussionsPage {
         } else {
             None
         };
-        let title = div()
-            .min_w_0()
-            .text_size(px(16.))
-            .line_height(px(22.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(code_title(&row.title, cx));
+        let title = div().min_w_0().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(
+            crate::bits::code_title_rich(
+                ("discussion-title", row.number as usize),
+                row.number,
+                &row.title,
+                None,
+                None,
+                None,
+                cx,
+            ),
+        );
         let labels = row.labels.iter().map(|label| {
             cards::pointed(
                 label_chip(label, p),

@@ -192,10 +192,9 @@ pub fn repo_title(account: u64, repo: &str, star_focus: Option<&FocusHandle>, cx
     let head = hub(cx).read(cx).repo_head(account, repo);
     let full = repo.to_owned();
     let copy_name = full.clone();
-    let title = heading(name)
+    let title = heading(String::new())
         .flex_initial()
         .min_w_0()
-        .truncate()
         .id("repository-name")
         .aria_label(repo.to_owned())
         .role(Role::Heading)
@@ -205,7 +204,8 @@ pub fn repo_title(account: u64, repo: &str, star_focus: Option<&FocusHandle>, cx
             menu.item(menu_item("Copy repository full name", Octicon::Copy).on_click(move |_, window, cx| {
                 ui::copy_text(name.clone(), window, cx);
             }))
-        });
+        })
+        .child(ui::RichText::plain("repository-name-text", 0, name));
     let row = hstack(8.).w_full().h(px(HEIGHT)).border_b_1().border_color(color(p.border_muted));
     let Some(head) = head else {
         return row.child(title);

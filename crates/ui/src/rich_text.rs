@@ -3,7 +3,7 @@
 //! gpui-kit's own `SelectableText` can't change font inside a line, so this uses the same
 //! public pieces.
 
-use std::{ops::Range, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui_kit::{
     base::{TextSelectionRegistration, TextSelectionRun},
@@ -32,6 +32,44 @@ pub struct RichText {
     pub copy: Option<CopyRange>,
 }
 
+pub fn noop_link() -> OnLink {
+    Rc::new(|_, _, _, _| {})
+}
+
+impl RichText {
+    /// Plain selectable text matching the surrounding font and color.
+    pub fn plain(id: impl Into<ElementId>, order: u64, text: impl Into<SharedString>) -> Self {
+        let text: SharedString = text.into();
+        let styled = StyledText::new(text.clone());
+        Self { id: id.into(), order, text, styled, code: vec![], links: Rc::from([]), on_link: noop_link(), copy: None }
+    }
+
+    /// Pre-styled selectable text with matching plain copy text.
+    pub fn styled(id: impl Into<ElementId>, order: u64, text: impl Into<SharedString>, styled: StyledText) -> Self {
+        Self {
+            id: id.into(),
+            order,
+            text: text.into(),
+            styled,
+            code: vec![],
+            links: Rc::from([]),
+            on_link: noop_link(),
+            copy: None,
+        }
+    }
+
+    pub fn with_code(mut self, code: Vec<Range<usize>>) -> Self {
+        self.code = code;
+        self
+    }
+
+    pub fn with_links(mut self, links: Rc<[(Range<usize>, SharedString)]>, on_link: OnLink) -> Self {
+        self.links = links;
+        self.on_link = on_link;
+        self
+    }
+}
+
 /// The rectangles a range of text covers, one per line.
 fn quads(layout: &TextLayout, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
     let (Some(a), Some(b)) = (layout.position_for_index(range.start), layout.position_for_index(range.end)) else {
@@ -54,9 +92,12 @@ fn quads(layout: &TextLayout, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
     quads
 }
 
+type PressState = Rc<Cell<Option<(Point<Pixels>, MouseButton)>>>;
+type KeptRichState = (Rc<Selectable>, Subscription, PressState);
+
 impl Element for RichText {
     // A handle holds one run, so every block owns one. gpui-kit joins them across the window.
-    type RequestLayoutState = Rc<Selectable>;
+    type RequestLayoutState = (Rc<Selectable>, PressState);
     type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
@@ -73,17 +114,17 @@ impl Element for RichText {
         inspector: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, Rc<Selectable>) {
+    ) -> (LayoutId, Self::RequestLayoutState) {
         let global = id.expect("rich text always has an id");
-        let block = window.with_element_state(global, |kept: Option<(Rc<Selectable>, Subscription)>, window| {
+        let state = window.with_element_state(global, |kept: Option<KeptRichState>, window| {
             let kept = kept.unwrap_or_else(|| {
                 let block = Selectable::find_or_new(self.order, &self.text, self.copy.clone(), cx);
                 let redraw = block.handle.refresh_window_on_change(window, cx);
-                (block, redraw)
+                (block, redraw, Rc::new(Cell::new(None)))
             });
-            (kept.0.clone(), kept)
+            ((kept.0.clone(), kept.2.clone()), kept)
         });
-        (self.styled.request_layout(id, inspector, window, cx).0, block)
+        (self.styled.request_layout(id, inspector, window, cx).0, state)
     }
 
     fn prepaint(
@@ -91,7 +132,7 @@ impl Element for RichText {
         id: Option<&GlobalElementId>,
         inspector: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        block: &mut Rc<Selectable>,
+        (block, _): &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Hitbox {
@@ -111,7 +152,7 @@ impl Element for RichText {
         id: Option<&GlobalElementId>,
         inspector: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        block: &mut Rc<Selectable>,
+        (block, pressed): &mut Self::RequestLayoutState,
         hitbox: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
@@ -138,7 +179,33 @@ impl Element for RichText {
         self.styled.paint(id, inspector, bounds, &mut (), &mut (), window, cx);
         // Everywhere a press starts a selection. The hand over a link comes later, and the last one wins.
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        let down_slot = pressed.clone();
+        let down_hitbox = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+            if phase == DispatchPhase::Bubble
+                && matches!(event.button, MouseButton::Left | MouseButton::Middle)
+                && down_hitbox.is_hovered(window)
+            {
+                // Do not stop propagation so gpui-base's TextSelection starts tracking drags.
+                down_slot.set(Some((event.position, event.button)));
+            }
+        });
         if self.links.is_empty() {
+            let up_slot = pressed.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && let Some((start, button)) = up_slot.take()
+                    && button == event.button
+                {
+                    let dx = f32::from(event.position.x - start.x);
+                    let dy = f32::from(event.position.y - start.y);
+                    let dragged = (dx * dx + dy * dy).sqrt() > 3.0;
+                    if dragged || !base::TextSelection::selected_text(window, cx).is_empty() {
+                        // Prevent enclosing clickable list rows from opening after dragging over selectable text.
+                        cx.stop_propagation();
+                    }
+                }
+            });
             return;
         }
         let links = self.links.clone();
@@ -159,21 +226,32 @@ impl Element for RichText {
                 cx.notify(view);
             }
         });
-        let (hitbox, on_link) = (hitbox.clone(), self.on_link.clone());
+        let (hitbox, on_link, up_slot) = (hitbox.clone(), self.on_link.clone(), pressed.clone());
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
-                && event.click_count == 1
-                && hitbox.is_hovered(window)
-                && let Some(url) = link_at(event.position)
+                && let Some((start, button)) = up_slot.take()
+                && button == event.button
             {
-                if event.button == MouseButton::Middle {
+                let dx = f32::from(event.position.x - start.x);
+                let dy = f32::from(event.position.y - start.y);
+                let dragged = (dx * dx + dy * dy).sqrt() > 3.0;
+                if dragged {
                     cx.stop_propagation();
-                    on_link(&url, true, window, cx);
-                } else if event.button == MouseButton::Left
-                    // Letting go after selecting text over a link isn't a click on it.
-                    && base::TextSelection::selected_text(window, cx).is_empty()
+                    return;
+                }
+                if event.click_count == 1
+                    && hitbox.is_hovered(window)
+                    && let Some(url) = link_at(event.position)
                 {
-                    on_link(&url, event.modifiers.secondary(cx), window, cx);
+                    if event.button == MouseButton::Middle {
+                        cx.stop_propagation();
+                        on_link(&url, true, window, cx);
+                    } else if event.button == MouseButton::Left
+                        && base::TextSelection::selected_text(window, cx).is_empty()
+                    {
+                        cx.stop_propagation();
+                        on_link(&url, event.modifiers.secondary(cx), window, cx);
+                    }
                 }
             }
         });

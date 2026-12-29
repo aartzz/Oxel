@@ -450,7 +450,7 @@ impl ReleasesPage {
                                             }))
                                     })
                                     .child(octicon(Octicon::Tag, p.fg_muted))
-                                    .child(r.tag_name.clone()),
+                                    .child(ui::RichText::plain(("rel-tag-text", i), i as u64, r.tag_name.clone())),
                             ),
                     )
                     .into_any_element()

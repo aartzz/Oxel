@@ -172,19 +172,24 @@ impl CommitPage {
             .enumerate()
             .map(|(i, parent)| {
                 let route = Route::Commit { repo: self.repo.clone(), sha: parent.sha.clone() };
+                let url: SharedString = route.url().into();
+                let short = short_sha(&parent.sha).to_string();
+                let range = 0..short.len();
+                let r = route.clone();
                 div()
                     .id(("parent", i))
                     .role(Role::Link)
                     .aria_label(format!("Parent commit {}", short_sha(&parent.sha)))
-                    .cursor_pointer()
                     .font_family(cx.look().code_font.clone())
                     .text_color(color(p.fg_link))
                     .hover(|s| s.underline())
-                    .on_click(move |e, _, cx| {
-                        let r = route.clone();
-                        hub(cx).clone().update(cx, |h, cx| h.open(account, r, e.modifiers().secondary(cx), cx));
-                    })
-                    .child(short_sha(&parent.sha).to_string())
+                    .child(ui::RichText::plain(("parent-sha", i), i as u64, short).with_links(
+                        std::rc::Rc::from([(range, url)]),
+                        std::rc::Rc::new(move |_, background, _, cx| {
+                            let r = r.clone();
+                            hub(cx).clone().update(cx, |h, cx| h.open(account, r, background, cx));
+                        }),
+                    ))
                     .into_any_element()
             })
             .collect();

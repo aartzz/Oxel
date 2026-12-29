@@ -12,10 +12,7 @@ use ui::{
 use super::{Tab, ThreadPage, model::Outcome, side::PickerKind};
 use crate::{
     Route,
-    bits::{
-        code_title, code_title_with_find, counter, hstack, leads_to, line_counts, line_squares, login, page_column,
-        vstack,
-    },
+    bits::{code_title, counter, hstack, leads_to, line_counts, line_squares, login, page_column, vstack},
     cards::{self, Subject},
     hub,
 };
@@ -152,6 +149,7 @@ impl ThreadPage {
     /// A branch, which leads to its files.
     fn branch(&self, id: &'static str, name: String, branch: &BranchRef, cx: &App) -> AnyElement {
         let p = cx.palette();
+        let order = if id == "base-branch" { 2 } else { 3 };
         let shown = div()
             .id(id)
             .min_w_0()
@@ -161,13 +159,27 @@ impl ThreadPage {
             .text_color(color(p.fg_link))
             .font_family(cx.look().code_font.clone())
             .text_size(px(12.))
-            .line_height(px(20.))
-            .truncate()
-            .child(name.clone());
+            .line_height(px(20.));
         // A deleted fork has no files to show.
-        let Some(repo) = &branch.repo else { return shown.into_any_element() };
+        let Some(repo) = &branch.repo else {
+            return shown.child(ui::RichText::plain((id, 1usize), order, name)).into_any_element();
+        };
         let route = Route::Code { repo: repo.full_name.clone(), rev: branch.name.clone(), path: String::new() };
-        leads_to(shown.aria_label(name), self.subject.account, route).hover(|s| s.underline()).into_any_element()
+        let url: SharedString = route.url().into();
+        let range = 0..name.len();
+        let account = self.subject.account;
+        let open_route = route.clone();
+        let text = ui::RichText::plain((id, 1usize), order, name.clone()).with_links(
+            std::rc::Rc::from([(range, url)]),
+            std::rc::Rc::new(move |_, background, _, cx| {
+                let r = open_route.clone();
+                hub(cx).clone().update(cx, |h, cx| h.open(account, r, background, cx));
+            }),
+        );
+        crate::bits::link_menu(shown.role(Role::Link).aria_label(name), account, route)
+            .hover(|s| s.underline())
+            .child(text)
+            .into_any_element()
     }
 
     /// Who wants what: the line under the title.
@@ -249,13 +261,18 @@ impl ThreadPage {
         let is_pull = self.subject.is_pull;
         let (size, line) = if window.viewport_size().width < px(768.) { (24., 32.) } else { (32., 40.) };
         let (needle, current) = self.title_find_mark();
-        let title = div()
-            .flex_1()
-            .min_w_0()
-            .text_size(px(size))
-            .line_height(px(line))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(code_title_with_find(self.model.title(), Some(self.subject.number), needle, current, cx));
+        let title =
+            div().flex_1().min_w_0().text_size(px(size)).line_height(px(line)).font_weight(FontWeight::SEMIBOLD).child(
+                crate::bits::code_title_rich(
+                    "thread-title-text",
+                    1,
+                    self.model.title(),
+                    Some(self.subject.number),
+                    needle,
+                    current,
+                    cx,
+                ),
+            );
         let buttons = hstack(8.)
             .flex_none()
             .h(px(line))
