@@ -137,12 +137,28 @@ fn person_card(account: u64, person: &PersonCard, cx: &App) -> Div {
 
     let status_text = one_line(&person.status);
     let status = person.status_active(ui::time::now()).then(|| {
-        hstack(6.)
+        let mark = if !person.status_emoji.is_empty() {
+            div().flex_none().text_size(px(14.)).child(person.status_emoji.clone()).into_any_element()
+        } else {
+            octicon(Octicon::Smiley, p.fg_muted).size(px(14.)).flex_none().into_any_element()
+        };
+        let row = hstack(6.)
             .min_w_0()
             .text_color(color(p.fg_muted))
-            .child(octicon(Octicon::Smiley, p.fg_muted).size(px(14.)).flex_none())
+            .child(mark)
             .when(!status_text.is_empty(), |d| d.child(div().min_w_0().flex_1().truncate().child(status_text)))
-            .when(person.busy, |d| d.child(tag("Busy", p.fg_attention, p.border_attention_muted)))
+            .when(person.busy, |d| d.child(tag("Busy", p.fg_attention, p.border_attention_muted)));
+        vstack(2.).min_w_0().pb(px(8.)).border_b_1().border_color(color(p.border_muted)).child(row).when_some(
+            person.status_expires_at.as_deref().and_then(time::parse),
+            |d, until| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(color(p.fg_muted))
+                        .child(format!("Until {}", time::full_unix(until))),
+                )
+            },
+        )
     });
 
     let mut details = Vec::new();
@@ -151,12 +167,6 @@ fn person_card(account: u64, person: &PersonCard, cx: &App) -> Div {
     }
     if !person.company.trim().is_empty() {
         details.push(icon_line(Octicon::Organization, one_line(&person.company), p.fg_muted));
-    }
-    if let Some(status) = status {
-        details.push(status);
-        if let Some(until) = person.status_expires_at.as_deref().and_then(time::parse) {
-            details.push(hstack(6.).text_color(color(p.fg_muted)).child(format!("Until {}", time::full_unix(until))));
-        }
     }
     if person.followers > 0 {
         details.push(icon_line(Octicon::People, followers_text(person.followers), p.fg_muted));
@@ -175,6 +185,7 @@ fn person_card(account: u64, person: &PersonCard, cx: &App) -> Div {
 
     vstack(8.)
         .min_w_0()
+        .children(status)
         .child(hstack(12.).w_full().items_start().justify_between().child(face).children(follow))
         .children(heading)
         .children(bio)
@@ -715,6 +726,7 @@ mod tests {
                 is_viewer: false,
                 busy: true,
                 status: "In orbit".into(),
+                status_emoji: "🚀".into(),
                 status_expires_at: None,
                 why: vec!["Member of Acme".into(), "Committed to this repository".into(), "Collaborator".into()],
             }),

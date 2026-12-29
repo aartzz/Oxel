@@ -32,7 +32,7 @@ query CardPerson($login: String!) {
     ... on User {
       name bio company location isViewer viewerIsFollowing viewerCanFollow
       followers { totalCount }
-      status { message indicatesLimitedAvailability expiresAt }
+      status { emoji emojiHTML message indicatesLimitedAvailability expiresAt }
       hovercard { contexts { message } }
     }
     ... on Organization {

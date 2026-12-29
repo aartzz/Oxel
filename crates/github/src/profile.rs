@@ -144,19 +144,7 @@ pub struct Status {
 impl Status {
     /// Only the character, or nothing if it is a picture.
     pub fn emoji(&self) -> String {
-        let html = self.emoji_html.as_deref().unwrap_or_default();
-        let text = html.split('<').map(|part| part.split_once('>').map_or(part, |(_, text)| text));
-        let from_html = text.collect::<String>().trim().to_string();
-        if !from_html.is_empty() {
-            return from_html;
-        }
-        // If `emoji` is a literal character (not a `:shortcode:`), use it.
-        self.emoji
-            .as_deref()
-            .map(str::trim)
-            .filter(|e| !e.is_empty() && !(e.starts_with(':') && e.ends_with(':')))
-            .unwrap_or_default()
-            .to_string()
+        status_emoji(self.emoji.as_deref(), self.emoji_html.as_deref())
     }
 
     /// Whether `expires_at` is at or before `now_unix`.
@@ -171,6 +159,22 @@ impl Status {
                 || !self.emoji().is_empty()
                 || self.indicates_limited_availability)
     }
+}
+
+/// Extracts a native Unicode emoji from GitHub's `emojiHTML` or literal `emoji`,
+/// returning an empty string for custom image-only emojis or `:shortcode:` values.
+pub(crate) fn status_emoji(emoji: Option<&str>, emoji_html: Option<&str>) -> String {
+    let html = emoji_html.unwrap_or_default();
+    let text = html.split('<').map(|part| part.split_once('>').map_or(part, |(_, text)| text));
+    let from_html = text.collect::<String>().trim().to_string();
+    if !from_html.is_empty() {
+        return from_html;
+    }
+    emoji
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && !(e.starts_with(':') && e.ends_with(':')))
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

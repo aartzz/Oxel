@@ -24,6 +24,7 @@ pub struct PersonCard {
     pub is_viewer: bool,
     pub busy: bool,
     pub status: String,
+    pub status_emoji: String,
     pub status_expires_at: Option<String>,
     pub why: Vec<String>,
 }
@@ -33,7 +34,7 @@ impl PersonCard {
     pub fn status_active(&self, now_unix: i64) -> bool {
         let expired =
             self.status_expires_at.as_deref().and_then(crate::profile::parse_iso_unix).is_some_and(|at| at <= now_unix);
-        !expired && (self.busy || !self.status.trim().is_empty())
+        !expired && (self.busy || !self.status.trim().is_empty() || !self.status_emoji.trim().is_empty())
     }
 }
 
@@ -234,9 +235,14 @@ impl RawOwner {
     fn into_card(self) -> PersonCard {
         let organization = self.kind == "Organization";
         let bio = if organization { self.description } else { self.bio };
-        let (busy, status, status_expires_at) = match self.status {
-            Some(s) => (s.indicates_limited_availability, s.message, s.expires_at),
-            None => (false, String::new(), None),
+        let (busy, status, status_emoji, status_expires_at) = match self.status {
+            Some(s) => (
+                s.indicates_limited_availability,
+                s.message,
+                crate::profile::status_emoji(s.emoji.as_deref(), s.emoji_html.as_deref()),
+                s.expires_at,
+            ),
+            None => (false, String::new(), String::new(), None),
         };
         let why = self
             .hovercard
@@ -256,6 +262,7 @@ impl RawOwner {
             is_viewer: self.is_viewer,
             busy,
             status,
+            status_emoji,
             status_expires_at,
             why,
         }
@@ -265,6 +272,9 @@ impl RawOwner {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawStatus {
+    emoji: Option<String>,
+    #[serde(rename = "emojiHTML")]
+    emoji_html: Option<String>,
     #[serde(deserialize_with = "null_default")]
     message: String,
     #[serde(deserialize_with = "null_default")]
@@ -650,10 +660,54 @@ mod tests {
                 is_viewer: false,
                 busy: true,
                 status: "In orbit".into(),
+                status_emoji: String::new(),
                 status_expires_at: None,
                 why: vec!["Member of Acme".into()],
             }))
         );
+
+        let with_emoji = parse(
+            r#"{
+                "repositoryOwner": {
+                    "__typename": "User",
+                    "login": "ada",
+                    "status": {
+                        "emoji": ":rocket:",
+                        "emojiHTML": "<div><g-emoji>🚀</g-emoji></div>",
+                        "message": "Focusing",
+                        "indicatesLimitedAvailability": true
+                    }
+                }
+            }"#,
+        );
+        match with_emoji {
+            Some(Card::Person(p)) => {
+                assert_eq!(p.status_emoji, "🚀");
+                assert!(p.status_active(0));
+            }
+            other => panic!("unexpected card: {other:?}"),
+        }
+
+        let shortcode_only = parse(
+            r#"{
+                "repositoryOwner": {
+                    "__typename": "User",
+                    "login": "ada",
+                    "status": {
+                        "emoji": ":custom_img:",
+                        "emojiHTML": "<div><img src=\"x.png\"></div>",
+                        "indicatesLimitedAvailability": true
+                    }
+                }
+            }"#,
+        );
+        match shortcode_only {
+            Some(Card::Person(p)) => {
+                assert!(p.status_emoji.is_empty(), "custom image emojis fall back to smiley icon");
+                assert!(p.status_active(0));
+            }
+            other => panic!("unexpected card: {other:?}"),
+        }
 
         let org = parse(
             r#"{

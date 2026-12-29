@@ -67,10 +67,19 @@ fn person(st: &DemoState, vars: &Value, me: &Value) -> Value {
         let text = |t: &str| if t.is_empty() { Value::Null } else { json!(t) };
         let status = if login == "linus-k" {
             Value::Null
+        } else if login == "ada" {
+            json!({
+                "emoji": ":rocket:",
+                "emojiHTML": "<div><g-emoji>🚀</g-emoji></div>",
+                "message": "Preparing the next launch",
+                "indicatesLimitedAvailability": true,
+            })
         } else {
             json!({
+                "emoji": ":octocat:",
+                "emojiHTML": "<div><img alt=\":octocat:\" src=\"https://example.com/octocat.png\"></div>",
                 "message": "Preparing the next launch",
-                "indicatesLimitedAvailability": login == "ada",
+                "indicatesLimitedAvailability": false,
             })
         };
         let mut contexts = Vec::new();
