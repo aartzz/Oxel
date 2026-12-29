@@ -76,6 +76,7 @@ pub fn code_button(
             menu.item(first)
                 .item(space)
                 .separator()
+                .item(copy("Copy repository full name", repo.clone()))
                 .item(copy("Copy HTTPS address", https))
                 .item(copy("Copy SSH address", format!("git@github.com:{repo}.git")))
                 .separator()
