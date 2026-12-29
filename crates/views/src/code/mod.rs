@@ -1195,6 +1195,26 @@ impl CodePage {
                         d.child(deferred(below.child(self.picker_popover(cx))).with_priority(1))
                     }),
             )
+            .when_some(
+                self.repo_info.as_ref().filter(|info| {
+                    self.on_branch
+                        && !info.default_branch.is_empty()
+                        && !self.rev.is_empty()
+                        && self.rev != info.default_branch
+                }),
+                |row, info| {
+                    row.child(
+                        Button::new("default-branch-jump")
+                            .ghost()
+                            .icon(Octicon::Home)
+                            .accessibility_label("Go to default branch")
+                            .tooltip(format!("Go to {}", info.default_branch))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.navigate(String::new(), this.path.clone(), window, cx)
+                            })),
+                    )
+                },
+            )
             .when(self.on_branch, |row| {
                 row.child(
                     Button::new("copy-current-branch")
