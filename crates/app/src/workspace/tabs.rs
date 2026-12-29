@@ -244,6 +244,9 @@ impl Workspace {
                 if many {
                     menu = menu.item(entry("Close other tabs", Octicon::X, Self::close_others));
                 }
+                if index > 1 {
+                    menu = menu.item(entry("Close tabs to the left", Octicon::X, Self::close_left));
+                }
                 if !last {
                     menu = menu.item(entry("Close tabs to the right", Octicon::X, Self::close_right));
                 }
@@ -342,6 +345,13 @@ impl Workspace {
             self.close(index, window, cx);
         }
         self.show(self.index_of(id).unwrap_or(0), window, cx);
+    }
+
+    fn close_left(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        for i in (1..index).rev() {
+            self.close(i, window, cx);
+        }
     }
 
     pub(super) fn close_right(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
