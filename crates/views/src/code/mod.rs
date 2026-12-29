@@ -402,6 +402,7 @@ pub struct CodePage {
     apart: Option<fork_bar::Apart>,
     syncing: bool,
     branches: Vec<BranchSummary>,
+    on_branch: bool,
     tags: Vec<TagItem>,
     /// True once we know `path` points to a file (not a folder).
     is_file: bool,
@@ -530,6 +531,7 @@ impl CodePage {
             apart: None,
             syncing: false,
             branches: vec![],
+            on_branch: false,
             tags: vec![],
             is_file: false,
             file_view: None,
@@ -712,6 +714,7 @@ impl CodePage {
         if let Ok(Some(list)) = store.list::<BranchSummary>(self.account, &br_key) {
             self.branches = list;
         }
+        self.on_branch = rev == new_default || self.branches.iter().any(|branch| branch.name == rev);
         let tg_key = wants::tags(&self.repo).key();
         if let Ok(Some(list)) = store.list::<TagItem>(self.account, &tg_key) {
             self.tags = list;
@@ -742,6 +745,7 @@ impl CodePage {
                     let new_rev = matched.name.clone();
                     let new_path = combined.strip_prefix(&new_rev).unwrap_or("").trim_start_matches('/').to_string();
                     self.rev = new_rev;
+                    self.on_branch = true;
                     self.path = new_path;
                     self.ask(FRESH, cx);
                     return;
@@ -1177,7 +1181,7 @@ impl CodePage {
                     .child(
                         Button::new("ref-picker")
                             .icon(Octicon::GitBranch)
-                            .label(rev_label)
+                            .label(rev_label.clone())
                             .max_w(px(240.))
                             .dropdown_caret(true)
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),
@@ -1191,6 +1195,16 @@ impl CodePage {
                         d.child(deferred(below.child(self.picker_popover(cx))).with_priority(1))
                     }),
             )
+            .when(self.on_branch, |row| {
+                row.child(
+                    Button::new("copy-current-branch")
+                        .ghost()
+                        .icon(Octicon::Copy)
+                        .accessibility_label("Copy branch name")
+                        .tooltip("Copy branch name")
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(rev_label.clone()))),
+                )
+            })
             .child(hstack(0.).flex_none().children(links))
             .child(crumbs)
             .child(field)
