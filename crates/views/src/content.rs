@@ -1149,7 +1149,7 @@ fn short_reference(url: &str) -> Option<String> {
     }
 }
 
-fn markdown_link(label: &str, url: &str) -> String {
+pub fn markdown_link(label: &str, url: &str) -> String {
     let label = label.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]");
     let url = url.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
     format!("[{label}]({url})")

@@ -161,6 +161,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
             .child(octicon(Octicon::X, p.fg_muted).size(px(12.)));
         let url = route_url(&tab.place.route, cx);
+        let markdown_title = title.clone();
         let (many, last) = (self.tabs.len() > 2, index + 1 == self.tabs.len());
         // There is only one inbox.
         let twice = tab.place.route != Route::Inbox;
@@ -226,12 +227,16 @@ impl Workspace {
                     })
                 };
                 let (link, page) = (url.clone(), url.clone());
+                let markdown = views::markdown_link(&markdown_title, &url);
                 let mut menu = menu
                     .item(entry("New tab", Octicon::Plus, |this, _, window, cx| this.new_tab(window, cx)))
                     .when(twice, |menu| menu.item(entry("Duplicate tab", Octicon::Copy, Self::duplicate)))
                     .separator()
                     .item(menu_item("Copy link", Octicon::Link).on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                    }))
+                    .item(menu_item("Copy as Markdown", Octicon::Copy).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()));
                     }))
                     .item(
                         menu_item("Open in browser", Octicon::LinkExternal)
