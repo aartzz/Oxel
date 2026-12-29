@@ -583,6 +583,7 @@ pub struct Workspace {
     /// Has the keyboard when nothing on the page does, so shortcuts always work.
     focus: FocusHandle,
     measured: bool,
+    link_preview: Option<SharedString>,
     crash_notice: bool,
     fullscreen: bool,
     /// Changes that wait for the user, because they were made offline.
@@ -672,6 +673,20 @@ impl Workspace {
             }
         }
 
+        cx.subscribe_in(&hub, window, |this, _, event: &views::LinkPreview, window, cx| {
+            if event.window != window.window_handle().window_id() {
+                return;
+            }
+            if event.hovered {
+                this.link_preview = Some(event.url.chars().take(512).collect::<String>().into());
+            } else if this.link_preview.as_deref().is_some_and(|current| event.url.starts_with(current)) {
+                this.link_preview = None;
+            } else {
+                return;
+            }
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&hub, window, |this, _, open: &Open, window, cx| {
             this.open(open.place.clone(), open.how, window, cx);
         })
@@ -760,6 +775,7 @@ impl Workspace {
             strip: ScrollHandle::new(),
             focus: cx.focus_handle(),
             measured: false,
+            link_preview: None,
             crash_notice: false,
             fullscreen,
             held: held(cx),
@@ -1506,6 +1522,7 @@ impl Workspace {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.link_preview = None;
         let index = index.min(self.tabs.len() - 1);
         self.cycling = None;
         self.cycling_with_ctrl = false;
@@ -2284,6 +2301,24 @@ impl Render for Workspace {
                     .child(div().flex_1().min_h_0().w_full().child(content))
                     .children(self.menu.clone().map(|menu| deferred(menu).with_priority(1))),
             )
+            .when_some(self.link_preview.clone(), |d, url| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .max_w_full()
+                        .truncate()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .bg(color(p.bg_default))
+                        .text_color(color(p.fg_muted))
+                        .border_1()
+                        .border_color(color(p.border_default))
+                        .text_size(px(12.))
+                        .child(url),
+                )
+            })
             .child(views::cards(cx))
             .children(self.palette.clone().map(|palette| {
                 deferred(

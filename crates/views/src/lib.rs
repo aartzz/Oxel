@@ -117,8 +117,8 @@ pub use help::{HelpPage, HelpTopic};
 pub use history::HistoryPage;
 pub use home::{HomePage, Search as SearchFromHome};
 pub use hub::{
-    CloneGone, CloneInfo, ClonesChanged, How, Hub, IssueMoved, Open, RepoMoved, SettingsChanged, avatar, hub,
-    open_link, picture, try_hub,
+    CloneGone, CloneInfo, ClonesChanged, How, Hub, IssueMoved, LinkPreview, Open, RepoMoved, SettingsChanged, avatar,
+    hub, open_link, picture, try_hub,
 };
 pub use inbox::{FocusDone, FocusNext, FocusSnooze, FocusStep, InboxView, focus_bar, page_of};
 pub use insights::InsightsPage;

@@ -123,6 +123,12 @@ pub struct ClonesChanged;
 impl EventEmitter<SettingsChanged> for Hub {}
 impl EventEmitter<ClonesChanged> for Hub {}
 impl EventEmitter<Change> for Hub {}
+pub struct LinkPreview {
+    pub window: WindowId,
+    pub url: String,
+    pub hovered: bool,
+}
+impl EventEmitter<LinkPreview> for Hub {}
 impl EventEmitter<Open> for Hub {}
 impl EventEmitter<CloneGone> for Hub {}
 impl EventEmitter<RepoMoved> for Hub {}

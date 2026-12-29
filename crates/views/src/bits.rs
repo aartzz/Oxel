@@ -284,11 +284,22 @@ pub fn label_chip(label: &Label, p: &Palette) -> Div {
 
 /// Goes to a page when clicked, or opens it in the background with Cmd.
 pub fn leads_to(el: Stateful<Div>, account: u64, route: Route) -> Stateful<Div> {
-    el.role(Role::Link).cursor_pointer().on_click(move |e, _, cx| {
-        cx.stop_propagation();
-        let (route, background) = (route.clone(), e.modifiers().secondary(cx));
-        hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
-    })
+    let route = std::rc::Rc::new(route);
+    let preview = route.clone();
+    el.role(Role::Link)
+        .cursor_pointer()
+        .on_hover(move |hovered, window, cx| {
+            let url = preview.url();
+            if url.starts_with("https://") {
+                let event = crate::LinkPreview { window: window.window_handle().window_id(), url, hovered: *hovered };
+                hub(cx).clone().update(cx, |_, cx| cx.emit(event));
+            }
+        })
+        .on_click(move |e, _, cx| {
+            cx.stop_propagation();
+            let (route, background) = ((*route).clone(), e.modifiers().secondary(cx));
+            hub(cx).clone().update(cx, |hub, cx| hub.open(account, route, background, cx));
+        })
 }
 
 /// Bots and deleted users have no profile.
