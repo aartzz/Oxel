@@ -130,3 +130,20 @@ fn a_new_click_starts_over(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(at(0.), MouseButton::Left, Modifiers::default());
     assert_eq!(selected(cx), "line 100");
 }
+
+#[gpui::test]
+fn double_click_selects_a_word_and_triple_click_selects_the_paragraph(cx: &mut TestAppContext) {
+    let (_lines, cx) = open(cx);
+    let position = point(px(9.), px(ROW * 1.5));
+    for (click_count, expected) in [(2, "line"), (3, "line 1")] {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        assert_eq!(selected(cx), expected);
+    }
+}
