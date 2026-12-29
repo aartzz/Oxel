@@ -999,6 +999,7 @@ impl ActionsPage {
         };
         hstack(12.)
             .id(("run", id))
+            .debug_selector(move || format!("action-run-{id}"))
             .role(Role::Link)
             .aria_label(format!("{state}: {}", run.display_title))
             .aria_selected(selected)
@@ -1245,6 +1246,8 @@ impl Render for ActionsPage {
                 div().flex().flex_1().min_h_0().child(self.sidebar(window, cx)).child(
                     div()
                         .relative()
+                        .flex()
+                        .flex_col()
                         .flex_1()
                         .min_w_0()
                         .h_full()
@@ -1252,7 +1255,8 @@ impl Render for ActionsPage {
                             body
                         } else {
                             side_column(window)
-                                .h_full()
+                                .flex_1()
+                                .min_h_0()
                                 .py(px(16.))
                                 .flex()
                                 .flex_col()
@@ -1296,5 +1300,68 @@ mod tests {
             Workflow { name: "CI [all]".into(), path: ".github/workflows/ci.yml".into(), ..Default::default() };
         let at = "https://github.com/o/r/actions/workflows/ci.yml";
         assert_eq!(badge("o/r", &workflow), format!("[![CI all]({at}/badge.svg)]({at})"));
+    }
+
+    #[gpui_kit::test]
+    fn workflow_runs_render_in_page_mode(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::code::testing::install(dir.path(), cx);
+        cx.update(|cx| {
+            let store = &hub(cx).read(cx).store;
+            store
+                .save_page(
+                    1,
+                    &code::repository("acme/rocket").key(),
+                    r#"{"full_name":"acme/rocket","default_branch":"main"}"#,
+                    None,
+                    None,
+                )
+                .unwrap();
+            store
+                .save_page(
+                    1,
+                    &wants::workflows("acme/rocket").key(),
+                    r#"{"total_count":1,"workflows":[{"id":1,"name":"CI","path":".github/workflows/ci.yml","state":"active"}]}"#,
+                    None,
+                    None,
+                )
+                .unwrap();
+            let runs = serde_json::json!({
+                "total_count": 1,
+                "workflow_runs": [{
+                    "id": 42,
+                    "name": "CI",
+                    "display_title": "Build app",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "event": "push",
+                    "run_number": 7,
+                    "head_sha": "abc",
+                    "created_at": "2026-12-29T00:00:00Z",
+                    "updated_at": "2026-12-29T00:01:00Z",
+                    "run_started_at": "2026-12-29T00:00:00Z"
+                }]
+            });
+            store
+                .save_page(
+                    1,
+                    &wants::runs("acme/rocket", &sync::actions::RunFilter::default(), 1).key(),
+                    &runs.to_string(),
+                    None,
+                    None,
+                )
+                .unwrap();
+        });
+        let (_page, vcx) = cx.add_window_view(|window, cx| {
+            ActionsPage::new(1, "acme/rocket".into(), String::new(), String::new(), window, cx)
+        });
+        for _ in 0..3 {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            vcx.run_until_parked();
+        }
+        let bounds = vcx.debug_bounds("action-run-42").expect("workflow run row is drawn");
+        assert!(bounds.size.height > px(0.), "workflow run row has no height");
     }
 }
