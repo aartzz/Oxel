@@ -760,7 +760,7 @@ fn demo_server_supports_wants_edits_and_creating_issue_and_pr() {
     assert!(store.page_as::<Vec<OrgIssueType>>(1, &w_no_types.key()).unwrap().unwrap().is_empty());
     assert_eq!(store.list::<Issue>(1, &w_subs.key()).unwrap().unwrap()[0].number, 39);
     assert_eq!(store.page_as::<Option<Issue>>(1, &w_parent.key()).unwrap().unwrap().unwrap().number, 38);
-    assert_eq!(store.page_as::<BranchComparison>(1, &w_cmp.key()).unwrap().unwrap().status, "ahead");
+    assert_eq!(store.page_as::<BranchComparison>(1, &w_cmp.key()).unwrap().unwrap().status, "diverged");
 
     // Create an issue and a pull request, then check they show up in pages and search.
     let issue_entry = engine

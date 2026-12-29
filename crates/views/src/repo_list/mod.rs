@@ -575,12 +575,7 @@ impl RepoList {
     fn look_ahead(&mut self, cx: &mut Context<Self>) {
         let head = usize::from(self.has_list_head);
         let mut ahead = std::mem::take(&mut self.ahead);
-        ahead.look(
-            self.account,
-            &self.list,
-            |at| at.checked_sub(head).and_then(|i| self.route_of(i, PullTab::Conversation)),
-            cx,
-        );
+        ahead.look(self.account, &self.list, |at| self.route_of(at.saturating_sub(head), PullTab::Conversation), cx);
         self.ahead = ahead;
     }
 
