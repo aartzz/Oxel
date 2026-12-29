@@ -651,7 +651,7 @@ impl AgentsPage {
                     .text_right()
                     .text_size(px(12.))
                     .text_color(color(p.fg_muted))
-                    .child(time::ago(task.changed_at(), now)),
+                    .child(time::timestamp(task.changed_at(), now)),
             )
             .into_any_element()
     }

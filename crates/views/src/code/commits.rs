@@ -315,7 +315,7 @@ impl CommitsPage {
                     .unwrap_or_default();
                 let pic = c.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
                 let idx = *i;
-                let when = c.commit.committer.as_ref().map(|a| time::ago(&a.date, now)).unwrap_or_default();
+                let when = c.commit.committer.as_ref().map(|a| time::timestamp(&a.date, now));
                 let verification = self.verifications.get(&c.sha).cloned().or_else(|| {
                     c.commit.verification.as_ref().map(|v| CommitVerification {
                         verified: v.verified,
@@ -440,7 +440,8 @@ impl CommitsPage {
                                             .text_color(color(p.fg_muted))
                                             .child(avatar(self.account, &pic, 16., cx))
                                             .child(author(self.account, c.author.as_ref(), &who))
-                                            .child(format!("committed {when}")),
+                                            .child("committed")
+                                            .children(when),
                                     ),
                             )
                             .children(sig_badge)

@@ -289,7 +289,7 @@ impl RuleForm {
                 .child(strong(t.repo.clone()))
                 .child(div().flex_1().min_w_0().truncate().child(t.title.clone()))
                 .child(rules::reason(&t.reason).to_owned())
-                .child(time::ago(&t.updated_at, now))
+                .child(time::timestamp(&t.updated_at, now))
         });
         vstack(8.)
             .child(strong(format!("Catches {n} of {} notifications of the last 60 days", self.threads.len())))

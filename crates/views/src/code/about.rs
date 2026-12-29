@@ -174,7 +174,7 @@ impl CodePage {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(color(p.fg_muted))
-                                        .child(time::ago(when, time::now())),
+                                        .child(time::timestamp(when, time::now())),
                                 ),
                         ),
                 )

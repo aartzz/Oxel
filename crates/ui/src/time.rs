@@ -153,6 +153,29 @@ pub fn full_unix(unix: i64) -> String {
     full_unix_at(unix, local_offset_at(unix))
 }
 
+fn precise_at(unix: i64, offset: i64) -> String {
+    let minutes = offset.unsigned_abs() / 60;
+    let sign = if offset < 0 { '-' } else { '+' };
+    format!(
+        "{}:{:02} UTC{sign}{:02}:{:02}",
+        full_unix_at(unix, offset),
+        unix.rem_euclid(60),
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+pub fn timestamp(text: &str, now: i64) -> gpui_kit::Div {
+    use gpui_kit::{prelude::*, *};
+    let Some(then) = parse(text) else { return div() };
+    div().child(
+        div()
+            .id("timestamp")
+            .tooltip(move |window, cx| crate::Tooltip::new(precise_at(then, local_offset_at(then))).build(window, cx))
+            .child(ago_unix(then, now)),
+    )
+}
+
 pub fn full(text: &str) -> String {
     parse(text).map_or(String::new(), full_unix)
 }
@@ -260,6 +283,12 @@ pub fn day_group(text: &str, now: i64, offset: i64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_includes_seconds_and_fractional_zone_offsets() {
+        assert_eq!(precise_at(1, -12600), "31 Dec 1969, 20:30:01 UTC-03:30");
+        assert_eq!(precise_at(59, 20700), "1 Jan 1970, 05:45:59 UTC+05:45");
+    }
 
     #[test]
     fn mornings_are_local() {

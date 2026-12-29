@@ -1422,7 +1422,7 @@ impl CodePage {
             .or_else(|| c.commit.author.as_ref().map(|a| a.name.clone()))
             .unwrap_or_default();
         let pic = c.author.as_ref().map(|u| u.avatar_url.clone()).unwrap_or_default();
-        let when = c.commit.committer.as_ref().map(|a| time::ago(&a.date, now)).unwrap_or_default();
+        let when = c.commit.committer.as_ref().map(|a| time::timestamp(&a.date, now));
         let commit_route = Route::Commit { repo: self.repo.clone(), sha: c.sha.clone() };
         let history = Route::Commits { repo: self.repo.clone(), rev: self.effective_rev(), path: self.path.clone() };
         let message = div().id("latest-commit-msg").aria_label(c.title().to_string()).flex_1().min_w_0().truncate();
@@ -1457,7 +1457,7 @@ impl CodePage {
                 account,
                 crate::cards::Subject::Commit { repo: self.repo.clone(), rev: c.sha.clone() },
             ))
-            .child(small().child(when))
+            .child(small().children(when))
             // A file has this among its own buttons.
             .children((!self.is_file).then_some(history))
     }

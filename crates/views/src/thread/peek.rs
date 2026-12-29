@@ -277,7 +277,7 @@ impl Peek {
                             .flex_wrap()
                             .children(note.user.as_ref().map(|user| strong(user.login.clone())))
                             .children(pieces(self.account, repo, &note.text, cx))
-                            .child(time::ago(&note.when, time::now())),
+                            .child(time::timestamp(&note.when, time::now())),
                         note.icon,
                         cx,
                     )
@@ -358,7 +358,7 @@ impl Peek {
             .rounded_t(px(6.))
             .child(avatar(self.account, &post.user.avatar_url, 20., cx))
             .child(strong(post.user.login.clone()))
-            .child(div().text_color(color(p.fg_muted)).child(time::ago(&post.when, time::now())));
+            .child(div().text_color(color(p.fg_muted)).child(time::timestamp(&post.when, time::now())));
         let muted = |words: String| div().italic().text_color(color(p.fg_muted)).child(words);
         let body = match &post.hidden {
             Some(why) => vec![muted(format!("This comment was hidden as {why}.")).into_any_element()],

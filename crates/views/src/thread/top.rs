@@ -227,7 +227,7 @@ impl ThreadPage {
             .child("from")
             .child(self.branch("head", branch_name(&pull.head, &self.subject.repo), &pull.head, cx))
             .child(copy)
-            .children(merged.filter(|_| !small).map(|at| div().flex_none().child(time::ago(at, time::now()))))
+            .children(merged.filter(|_| !small).map(|at| div().flex_none().child(time::timestamp(at, time::now()))))
     }
 
     fn title_row(&self, window: &Window, cx: &mut Context<Self>) -> Div {

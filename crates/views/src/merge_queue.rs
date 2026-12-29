@@ -155,7 +155,7 @@ impl MergeQueuePage {
             .text_color(color(p.fg_muted))
             .when(!r.author.is_empty(), |d| d.child(format!("By {}", r.author)))
             .when(!r.by.is_empty(), |d| d.child(format!("Queued by {}", r.by)))
-            .when(!r.at.is_empty(), |d| d.child(time::ago(&r.at, time::now())))
+            .when(!r.at.is_empty(), |d| d.child(time::timestamp(&r.at, time::now())))
             .when(r.jump, |d| d.child(tag("Jump", p.fg_muted, p.border_muted)))
             .when(r.solo, |d| d.child(tag("Solo", p.fg_muted, p.border_muted)));
         let write = q.write && !r.id.is_empty();

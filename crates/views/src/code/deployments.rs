@@ -159,8 +159,11 @@ pub fn section(account: u64, repo: &str, saved: Option<&DeploymentsAnswer>, cx: 
             route,
         )
         .hover(|s| s.text_color(color(p.fg_link)));
-        let when =
-            div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(time::ago(dep_time(dep), now));
+        let when = div()
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(color(p.fg_muted))
+            .child(time::timestamp(dep_time(dep), now));
         hstack(8.).child(octicon(info.icon, fg).flex_none()).child(link).child(when)
     }));
     let more = (shown.len() > 3).then(|| {
@@ -215,8 +218,11 @@ pub fn pull_line(account: u64, repo: &str, answer: &Value, cx: &App) -> Option<A
                 .child(div().flex_none().child("This branch was deployed to"))
                 .child(env_link),
         };
-        let when =
-            div().flex_none().text_size(px(12.)).text_color(color(p.fg_muted)).child(time::ago(dep_time(&dep), now));
+        let when = div()
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(color(p.fg_muted))
+            .child(time::timestamp(dep_time(&dep), now));
         let view = env_url(&dep).map(|url| {
             let url = url.to_string();
             Button::new(("pr-deploy-view", i))
@@ -413,7 +419,7 @@ impl DeploymentsPage {
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(color(p.fg_muted))
-                        .child(time::ago(dep_time(dep), now)),
+                        .child(time::timestamp(dep_time(dep), now)),
                 )
                 .child(div().flex_1())
                 .children(view)

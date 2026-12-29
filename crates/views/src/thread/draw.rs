@@ -715,7 +715,7 @@ impl ThreadPage {
                     .flex_wrap()
                     .children(user.as_ref().map(|user| person(self.subject.account, user, cx)))
                     .children(pieces(self.subject.account, &self.subject.repo, text, cx))
-                    .child(div().text_color(color(p.fg_muted)).child(time::ago(when, time::now()))),
+                    .child(div().text_color(color(p.fg_muted)).child(time::timestamp(when, time::now()))),
             )
             .children(verdict.filter(|_| self.can_dismiss()).map(|review| self.verdict_menu(review, cx)))
             .into_any_element()
