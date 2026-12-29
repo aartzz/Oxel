@@ -10,7 +10,8 @@ use sync::{
     star_lists::{self, StarListChange},
 };
 use ui::{
-    ActiveLook, Button, ButtonVariants, DropdownMenu, Octicon, Palette, PopupMenuItem, Selectable, color, menu_item,
+    ActiveLook, Button, ButtonVariants, ContextMenuExt, DropdownMenu, Octicon, Palette, PopupMenuItem, Selectable,
+    color, menu_item,
 };
 
 use super::format_count;
@@ -190,12 +191,21 @@ pub fn repo_title(account: u64, repo: &str, star_focus: Option<&FocusHandle>, cx
     let name = repo.split('/').next_back().unwrap_or(repo).to_string();
     let head = hub(cx).read(cx).repo_head(account, repo);
     let full = repo.to_owned();
+    let copy_name = full.clone();
     let title = heading(name)
         .flex_initial()
         .min_w_0()
         .truncate()
         .id("repository-name")
-        .tooltip(move |window, cx| ui::Tooltip::new(full.clone()).build(window, cx));
+        .aria_label(repo.to_owned())
+        .role(Role::Heading)
+        .tooltip(move |window, cx| ui::Tooltip::new(full.clone()).build(window, cx))
+        .context_menu(move |menu, _, _| {
+            let name = copy_name.clone();
+            menu.item(menu_item("Copy repository full name", Octicon::Copy).on_click(move |_, window, cx| {
+                ui::copy_text(name.clone(), window, cx);
+            }))
+        });
     let row = hstack(8.).w_full().h(px(HEIGHT)).border_b_1().border_color(color(p.border_muted));
     let Some(head) = head else {
         return row.child(title);
