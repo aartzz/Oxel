@@ -131,7 +131,7 @@ pub fn max_age_for(rev: &str) -> u64 {
 }
 
 pub fn short_sha(sha: &str) -> &str {
-    &sha[..sha.len().min(7)]
+    sha.get(..7).unwrap_or(sha)
 }
 
 pub fn format_bytes(bytes: u64) -> String {

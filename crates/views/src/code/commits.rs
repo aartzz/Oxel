@@ -19,7 +19,9 @@ use sync::{
     Priority, Want,
     code::{self as wants, CommitFilter},
 };
-use ui::{ActiveLook, Button, Disableable, Octicon, Scrollbar, Tooltip, color, octicon, time};
+use ui::{
+    ActiveLook, Button, ContextMenuExt, Disableable, Octicon, Scrollbar, Tooltip, color, menu_item, octicon, time,
+};
 
 use super::{FRESH, Next, Open, Previous, Refresh, commit_marks, max_age_for, page_heading, short_sha, state_box};
 use crate::{
@@ -359,6 +361,7 @@ impl CommitsPage {
                 let is_expanded = self.expanded.contains(&c.sha);
                 let sha_toggle = c.sha.clone();
                 let sha_copy = c.sha.clone();
+                let short = short_sha(&sha_copy).to_owned();
                 // The commits of a day share one box.
                 let day = |at: Option<usize>| matches!(at.and_then(|i| self.rows.get(i)), Some(CommitRow::Item(_)));
                 let (first, last) = (!day(index.checked_sub(1)), !day(Some(index + 1)));
@@ -464,7 +467,15 @@ impl CommitsPage {
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(sha_copy.clone()));
                                         })
-                                        .child(short_sha(&c.sha).to_string()),
+                                        .child(short_sha(&c.sha).to_string())
+                                        .context_menu(move |menu, _, _| {
+                                            let short = short.clone();
+                                            menu.item(menu_item("Copy short SHA", Octicon::Copy).on_click(
+                                                move |_, _, cx| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(short.clone()));
+                                                },
+                                            ))
+                                        }),
                                 ),
                             ),
                     )

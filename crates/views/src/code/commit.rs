@@ -10,7 +10,7 @@ use github::{
 use gpui_kit::{prelude::*, *};
 use store::Change;
 use sync::{Priority, Want, code as wants};
-use ui::{ActiveLook, Button, Octicon, color, time};
+use ui::{ActiveLook, Button, ContextMenuExt, Octicon, color, menu_item, time};
 
 use super::{FRESH, Next, Previous, Refresh, commit_marks, commit_talk::Talking, max_age_for, short_sha, state_box};
 use crate::{
@@ -162,6 +162,7 @@ impl CommitPage {
         let checks = self.checks.map(|ch| commit_marks::checks_badge("commit-summary-checks", ch, cx));
         let browse_route = Route::Code { repo: self.repo.clone(), rev: commit.sha.clone(), path: String::new() };
         let sha_copy = commit.sha.clone();
+        let short = short_sha(&sha_copy).to_owned();
         let stats = commit.stats.as_ref();
         let file_count = commit.files.len();
 
@@ -252,7 +253,13 @@ impl CommitPage {
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(sha_copy.clone()))
                             })
-                            .child(short_sha(&commit.sha).to_string()),
+                            .child(short_sha(&commit.sha).to_string())
+                            .context_menu(move |menu, _, _| {
+                                let short = short.clone();
+                                menu.item(menu_item("Copy short SHA", Octicon::Copy).on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(short.clone()));
+                                }))
+                            }),
                     ),
             )
             .children(self.whereabouts(cx))
