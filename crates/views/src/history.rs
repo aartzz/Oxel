@@ -376,6 +376,16 @@ pub fn capture(cx: &App) -> Option<u64> {
     hub.settings.history.record.then_some(hub.history_generation)
 }
 
+pub fn palette_action(cx: &App) -> crate::PageAction {
+    let recording = capture(cx).is_some();
+    let label = if recording { "Pause history" } else { "Resume history" };
+    crate::PageAction::new("toggle-history", label, Octicon::History, move |_, cx| {
+        if recording == capture(cx).is_some() {
+            toggle(cx);
+        }
+    })
+}
+
 fn toggle(cx: &mut App) {
     let record = capture(cx).is_none();
     hub(cx).clone().update(cx, |hub, cx| hub.set(&["history", "record"], record, cx));

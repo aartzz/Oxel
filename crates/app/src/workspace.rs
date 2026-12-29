@@ -787,7 +787,8 @@ impl Workspace {
             return;
         }
         let place = self.tabs[self.active].place.clone();
-        let actions = self.tabs[self.active].page.clone().map_or(vec![], |page| page.actions(cx));
+        let mut actions = self.tabs[self.active].page.clone().map_or(vec![], |page| page.actions(cx));
+        actions.push(views::history::palette_action(cx));
         let palette = cx.new(|cx| Palette::new(window, cx).at(place).offering(actions, cx));
         self.show_palette(palette, window, cx);
     }
