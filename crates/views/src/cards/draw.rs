@@ -154,6 +154,9 @@ fn person_card(account: u64, person: &PersonCard, cx: &App) -> Div {
     }
     if let Some(status) = status {
         details.push(status);
+        if let Some(until) = person.status_expires_at.as_deref().and_then(time::parse) {
+            details.push(hstack(6.).text_color(color(p.fg_muted)).child(format!("Until {}", time::full_unix(until))));
+        }
     }
     if person.followers > 0 {
         details.push(icon_line(Octicon::People, followers_text(person.followers), p.fg_muted));
