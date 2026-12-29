@@ -11,6 +11,10 @@ use crate::{Route, route::Mark};
 pub type CloseTab = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub trait Page: Render + Focusable {
+    fn tab_hint(&self, cx: &App) -> SharedString {
+        self.title(cx)
+    }
+
     fn window_title(&self, cx: &App) -> SharedString {
         let _ = cx;
         "Oxel".into()
@@ -144,6 +148,7 @@ impl Question {
 
 /// Any page, for a list of tabs.
 pub trait AnyPage {
+    fn tab_hint(&self, cx: &App) -> SharedString;
     fn window_title(&self, cx: &App) -> SharedString;
     fn view(&self) -> AnyView;
     fn title(&self, cx: &App) -> SharedString;
@@ -165,6 +170,9 @@ impl<V: Page> AnyPage for Entity<V> {
     }
     fn window_title(&self, cx: &App) -> SharedString {
         self.read(cx).window_title(cx)
+    }
+    fn tab_hint(&self, cx: &App) -> SharedString {
+        self.read(cx).tab_hint(cx)
     }
     fn title(&self, cx: &App) -> SharedString {
         self.read(cx).title(cx)

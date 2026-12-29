@@ -142,7 +142,10 @@ impl Workspace {
             0 => title.clone(),
             n => format!("{title}, {n} unread").into(),
         };
-        let tip = says.clone();
+        let tip = match page {
+            Some(page) if count == 0 => page.tab_hint(cx),
+            _ => says.clone(),
+        };
         let close = div()
             .id("close")
             .role(Role::Button)

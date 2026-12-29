@@ -1282,6 +1282,18 @@ impl Focusable for ThreadPage {
 }
 
 impl Page for ThreadPage {
+    fn tab_hint(&self, cx: &App) -> SharedString {
+        let state = match self.model.state() {
+            ItemState::Unknown => return self.title(cx),
+            ItemState::Open => "Open",
+            ItemState::Closed => "Closed",
+            ItemState::Draft => "Draft",
+            ItemState::Merged => "Merged",
+            ItemState::NotPlanned => "Closed as not planned",
+        };
+        format!("{} · {state}", self.title(cx)).into()
+    }
+
     fn route(&self) -> Option<Route> {
         let Subject { repo, number, is_pull, .. } = self.subject.clone();
         Some(if is_pull { Route::Pull { repo, number, tab: self.tab } } else { Route::Issue { repo, number } })
