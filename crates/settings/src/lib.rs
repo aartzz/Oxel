@@ -50,6 +50,8 @@ pub const TEMPLATE: &str = "\
 # load_on_point = true # prefetch links you point at for 150 ms
 # [reviews]
 # keep_drafts_local = false
+# [history]
+# record = true # save visited pages on this device
 # [diff]
 # view = \"unified\" # \"unified\", \"split\" or \"width\" (split when there is room)
 # tab_width = 4 # 2, 4 or 8
@@ -416,12 +418,17 @@ impl Settings {
                     "load_on_point" => c.bool(&mut s.view.load_on_point, "view.load_on_point", v, sp)),
                 "reviews" => walk!(c, "reviews", item, sp, |c, k, v, sp|
                     "keep_drafts_local" => c.bool(&mut s.reviews.keep_drafts_local, "reviews.keep_drafts_local", v, sp)),
-                "history" => walk!(c, "history", item, sp, |c, k, v, sp|
-                    "record" => {
+                "history" => {
+                    if item.as_table_like().is_none() {
                         s.history.record = false;
-                        c.bool(&mut s.history.record, "history.record", v, sp);
-                    },
-                ),
+                    }
+                    walk!(c, "history", item, sp, |c, k, v, sp|
+                        "record" => {
+                            s.history.record = false;
+                            c.bool(&mut s.history.record, "history.record", v, sp);
+                        },
+                    );
+                }
                 "alerts" => walk!(c, "alerts", item, sp, |c, k, v, sp|
                 "enabled" => c.bool(&mut s.alerts.enabled, "alerts.enabled", v, sp),
                 "review_requests" => c.bool(&mut s.alerts.review_requests, "alerts.review_requests", v, sp),
@@ -686,6 +693,9 @@ fn an_initial_branch_can_be_set_or_left_to_git() {
 fn history_defaults_to_recording_and_pauses_on_an_invalid_value() {
     assert!(Settings::parse("").0.history.record);
     let (settings, problems) = Settings::parse("history.record = 1");
+    assert!(!settings.history.record);
+    assert!(!problems.is_empty());
+    let (settings, problems) = Settings::parse("history = false");
     assert!(!settings.history.record);
     assert!(!problems.is_empty());
     let (settings, problems) = Settings::parse("history.record = false");

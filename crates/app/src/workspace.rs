@@ -492,6 +492,7 @@ impl Tab {
         let left = self.page.take().map(|page| (page, observe));
         (self.page, self._observe) = page.map_or((None, None), |(page, observe)| (Some(page), observe));
         self.recorded = false;
+        self.history_generation = None;
         self.last_title = SharedString::default();
         Visit { place: std::mem::replace(&mut self.place, place), page: left }
     }
@@ -520,6 +521,7 @@ impl Tab {
             && self.page.as_ref().is_some_and(|page| page.go(&next.place.route, window, cx));
         let left = if stays {
             self.recorded = false;
+            self.history_generation = None;
             self.last_title = SharedString::default();
             Visit { place: std::mem::replace(&mut self.place, next.place), page: None }
         } else {
@@ -1496,6 +1498,7 @@ impl Workspace {
                 }
                 let title = tab.page.as_ref().map_or_else(|| tab.place.route.title().into(), |p| p.title(cx));
                 tab.recorded = true;
+                tab.history_generation = views::history::capture(cx);
                 tab.last_title = title.clone();
                 visits.push((tab.place.clone(), title));
                 moved = true;
@@ -1507,7 +1510,7 @@ impl Workspace {
                         && tab.history_generation.is_some()
                         && tab.history_generation == views::history::capture(cx)
                     {
-                        titles.push((tab.place.clone(), title));
+                        titles.push((tab.history_generation, tab.place.clone(), title));
                     }
                 }
             }
@@ -1516,8 +1519,8 @@ impl Workspace {
             for (place, title) in visits {
                 views::history::record(place, title.to_string(), cx);
             }
-            for (place, title) in titles {
-                views::history::update_title(&place, &title, cx);
+            for (generation, place, title) in titles {
+                views::history::update_title(generation, &place, &title, cx);
             }
         }
         if moved {
@@ -1953,6 +1956,7 @@ impl Workspace {
                 here.place = place;
                 (here.page, here._observe) = (None, None);
                 here.recorded = false;
+                here.history_generation = None;
                 here.last_title = SharedString::default();
                 here.mark = mark;
                 self.show(self.active, window, cx);
@@ -1976,6 +1980,7 @@ impl Workspace {
                     self.active + 1
                 });
                 self.tabs[index].recorded = false;
+                self.tabs[index].history_generation = None;
                 self.tabs[index].mark = mark;
                 self.show(index, window, cx);
             }

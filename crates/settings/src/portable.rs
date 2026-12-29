@@ -672,4 +672,13 @@ message_command = "evil-array"
         assert!(plan.changes.is_empty());
         assert!(plan.skipped.iter().any(|s| s.name == "alerts.previews"));
     }
+
+    #[test]
+    fn history_record_is_local_only() {
+        let exported = export_toml("[history]\nrecord = false\n").unwrap();
+        assert!(!exported.toml.contains("history"), "{}", exported.toml);
+        let plan = plan_import(b"[history]\nrecord = false\n", &Settings::default(), |_| true, |_| true).unwrap();
+        assert!(plan.changes.is_empty());
+        assert!(plan.skipped.iter().any(|s| s.name == "history.record"));
+    }
 }

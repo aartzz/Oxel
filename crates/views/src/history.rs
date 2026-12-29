@@ -414,8 +414,10 @@ pub fn record(place: Place, title: String, cx: &mut App) {
 }
 
 /// Updates the recorded title of a page once the page finishes loading it.
-pub fn update_title(place: &Place, title: &str, cx: &mut App) {
-    if capture(cx).is_none() {
+/// Requires the capture generation from when the visit began so late titles for paused
+/// or superseded visits are rejected even after recording resumes.
+pub fn update_title(generation: Option<u64>, place: &Place, title: &str, cx: &mut App) {
+    if generation.is_none() || capture(cx) != generation {
         return;
     }
     ensure_loaded(cx);
@@ -643,6 +645,10 @@ impl HistoryPage {
                 this.reload(cx);
                 cx.notify();
             }
+        })
+        .detach();
+        cx.subscribe(&hub(cx).clone(), |_, _, _: &crate::SettingsChanged, cx| {
+            cx.notify();
         })
         .detach();
         let mut this = Self {
@@ -1118,16 +1124,100 @@ mod tests {
             let generation = capture(cx);
             toggle(cx);
             assert!(capture(cx).is_none());
-            update_title(&first, "Late", cx);
+            update_title(generation, &first, "Late", cx);
             record(place(1, Route::Repo("other/private".into())), "Hidden".into(), cx);
             toggle(cx);
             assert!(capture(cx).is_some());
             assert_ne!(generation, capture(cx));
+            update_title(generation, &first, "StaleAfterResume", cx);
             record(place(1, Route::Repo("acme/new".into())), "Last".into(), cx);
             let history = current_history(cx).0;
             assert_eq!(history.entries.len(), 2);
             assert!(history.entries.iter().any(|entry| entry.title == "First"));
+            assert!(!history.entries.iter().any(|entry| entry.title == "StaleAfterResume"));
         });
+    }
+
+    #[gpui_kit::test]
+    fn pause_resume_sequence_rejects_late_titles_and_keeps_timestamps(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&User { id: 1, login: "ana".into(), ..Default::default() }).unwrap();
+        testing::start(store, dir.path(), cx);
+        cx.update(|cx| {
+            let a = place(1, Route::Repo("acme/a".into()));
+            let b = place(1, Route::Repo("acme/b".into()));
+            let c = place(1, Route::Repo("acme/c".into()));
+
+            // Record A, pause, open B (token None), return to A, resume, deliver late B title, open C.
+            record(a.clone(), "A".into(), cx);
+            let a_time = current_history(cx).0.entries.iter().find(|e| e.place == a).unwrap().visited_at;
+            toggle(cx);
+            let b_gen = capture(cx);
+            assert!(b_gen.is_none());
+            record(b.clone(), "B".into(), cx);
+            record(a.clone(), "A again".into(), cx);
+            toggle(cx);
+            update_title(b_gen, &b, "Late B", cx);
+            record(c.clone(), "C".into(), cx);
+
+            let history = current_history(cx).0;
+            let titles: Vec<&str> = history.entries.iter().map(|e| e.title.as_str()).collect();
+            assert_eq!(titles.len(), 2);
+            assert!(titles.contains(&"A"));
+            assert!(titles.contains(&"C"));
+            assert!(!titles.contains(&"B") && !titles.contains(&"Late B"));
+            assert_eq!(history.entries.iter().find(|e| e.place == a).unwrap().visited_at, a_time);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn startup_paused_suppresses_visits_and_failed_write_keeps_state_in_sync(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("settings.toml");
+        std::fs::write(&settings_path, "[history]\nrecord = false\n").unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&User { id: 1, login: "ana".into(), ..Default::default() }).unwrap();
+        testing::start(store.clone(), dir.path(), cx);
+        cx.update(|cx| {
+            assert!(capture(cx).is_none());
+            record(place(1, Route::Repo("acme/startup".into())), "Suppressed".into(), cx);
+            assert!(current_history(cx).0.entries.is_empty());
+
+            // A broken settings file causes hub.set to fail; applied state stays paused.
+            std::fs::write(&settings_path, "not = === toml").unwrap();
+            toggle(cx);
+            assert!(capture(cx).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn clear_and_sign_out_still_work_while_paused(cx: &mut TestAppContext) {
+        let (dir, store, window) = page_of_two(cx);
+        cx.update(|cx| {
+            toggle(cx);
+            assert!(capture(cx).is_none());
+        });
+        // Sign out account 1 while paused: its entries disappear.
+        store.remove_account(1).unwrap();
+        testing::until(cx, "account removed", |cx| cx.update(|cx| hub(cx).read(cx).accounts.len() == 1));
+        cx.update(forget_signed_out);
+        assert_eq!(History::load(&store).entries.len(), 1);
+        assert_eq!(History::load(&store).entries[0].title, "bo-stays");
+
+        // Clear under pause with a stale pending snapshot: restart sees empty history.
+        let mut stale = History::default();
+        stale.record(place(2, Route::Repo("bo/stale".into())), "stale".into(), time::now());
+        window.update(cx, |page, _, cx| page.clear(cx));
+        let flushed = cx.update(flush);
+        cx.foreground_executor().block_test(flushed);
+        let (gate, save_gen) = cx.update(|cx| {
+            let state = cx.global::<HistoryState>();
+            (state.gate.clone(), state.save_gen)
+        });
+        assert!(!gate.write_if_newer(&store, save_gen.saturating_sub(1), &stale).unwrap());
+        let reopened = Store::open(&dir.path().join("oxel.db")).unwrap();
+        assert!(History::load(&reopened).entries.is_empty());
     }
 
     #[gpui_kit::test]
