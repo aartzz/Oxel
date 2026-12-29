@@ -2032,6 +2032,15 @@ fn scroll_on(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.page.as_ref())
+            .filter(|_| self.sign_in.is_none())
+            .map_or_else(|| SharedString::from("Oxel"), |page| page.window_title(cx));
+        if window.window_title() != title.as_ref() {
+            window.set_window_title(&title);
+        }
         if !std::mem::replace(&mut self.measured, true) && std::env::var_os("OXEL_TIMING").is_some() {
             let threads = hub(cx).read(cx).store.inbox(None).map_or(0, |t| t.len());
             window.on_next_frame(move |_, _| {

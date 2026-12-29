@@ -1661,6 +1661,20 @@ impl Focusable for CodePage {
 }
 
 impl Page for CodePage {
+    fn window_title(&self, _: &App) -> SharedString {
+        if self.on_branch
+            && !self.rev.is_empty()
+            && self
+                .repo_info
+                .as_ref()
+                .is_some_and(|info| !info.default_branch.is_empty() && self.rev != info.default_branch)
+        {
+            format!("{} · {} — Oxel", self.repo, self.rev).into()
+        } else {
+            "Oxel".into()
+        }
+    }
+
     fn actions(&self, cx: &mut Context<Self>) -> Vec<crate::PageAction> {
         title::repo_actions(self.account, &self.repo, cx)
     }
