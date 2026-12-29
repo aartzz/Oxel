@@ -627,15 +627,36 @@ mod tests {
         let vault = Arc::new(github::vault::MemoryVault::default());
         let mut config = crate::Config::new(dir.path().into());
         config.api = "http://127.0.0.1:1".into();
-        let engine = crate::Engine::start(store.clone(), vault, config);
+        let desk = Arc::new(crate::gh::Desk::new(store.clone(), &config));
+        let inner = crate::Inner {
+            store: store.clone(),
+            desk,
+            vault,
+            config,
+            state: std::sync::Mutex::default(),
+            pages: std::sync::Mutex::default(),
+            wake: std::sync::Condvar::new(),
+            drawings: crate::drawings::Drawings::default(),
+            wikis: crate::wiki::Clones::default(),
+        };
         let first = Want::One("/repos/acme/one".into());
         let second = Want::One("/repos/acme/two".into());
         let fresh = Want::One("/repos/acme/fresh".into());
         store.save_page(1, &fresh.key(), "{}", None, None).unwrap();
-        engine.inner.prefetch_point(1, vec![fresh, first], 300);
-        engine.inner.prefetch_point(1, vec![second], 300);
-        let state = engine.inner.state();
+
+        inner.prefetch_point(1, vec![fresh, first], 300);
+        inner.prefetch_point(1, vec![second.clone()], 300);
+        {
+            let state = inner.state();
+            let tracked: Vec<_> = state.point_prefetch.iter().map(|(_, k)| k.as_str()).collect();
+            assert_eq!(tracked, vec!["/repos/acme/one"]);
+        }
+
+        // Once the first target finishes, a new link may be queued.
+        inner.state().point_prefetch.clear();
+        inner.prefetch_point(1, vec![second], 300);
+        let state = inner.state();
         let tracked: Vec<_> = state.point_prefetch.iter().map(|(_, k)| k.as_str()).collect();
-        assert_eq!(tracked, vec!["/repos/acme/one"]);
+        assert_eq!(tracked, vec!["/repos/acme/two"]);
     }
 }
