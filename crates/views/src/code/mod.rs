@@ -1925,15 +1925,15 @@ impl Render for CodePage {
                 }
             }))
             .on_action(cx.listener(|this, _: &Leave, window, cx| {
-                let mut handled = false;
-                if this.finder_open {
+                if this.finder_open || this.picker_open {
                     this.finder_open = false;
-                    handled = true;
-                }
-                if this.picker_open {
                     this.picker_open = false;
-                    handled = true;
+                    this.focus.focus(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
                 }
+                let mut handled = false;
                 if !this.is_file && this.find.open {
                     this.find.open = false;
                     handled = true;
