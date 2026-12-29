@@ -181,8 +181,11 @@ impl ThreadPage {
             let Some(issue) = self.model.issue.as_ref().filter(|i| !i.is_pull_request()) else { return line };
             let comments =
                 if issue.comments == 1 { "1 comment".into() } else { format!("{} comments", issue.comments) };
-            let when = time::ago(&issue.created_at, time::now());
-            return line.child(login(account, &author)).child(format!("opened this {when} · {comments}"));
+            return line
+                .child(login(account, &author))
+                .child("opened this")
+                .child(time::timestamp(&issue.created_at, time::now()))
+                .child(format!("· {comments}"));
         };
         let commits = if pull.commits == 1 { "1 commit".into() } else { format!("{} commits", pull.commits) };
         let (who, verb) = match &pull.merged_by {

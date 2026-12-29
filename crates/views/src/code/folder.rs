@@ -371,7 +371,7 @@ impl CodePage {
         };
         let commit = self.entry_commits.get(i).and_then(|c| c.as_ref());
         let msg = commit.map(|c| c.message_headline.clone()).unwrap_or_default();
-        let ago = commit.map(|c| time::ago(&c.committed_date, now)).unwrap_or_default();
+        let ago = commit.map(|c| time::timestamp(&c.committed_date, now));
 
         let is_submodule = entry.kind == "submodule";
         let clickable = !is_submodule || self.submodule_target(&entry.path).is_some();
@@ -444,7 +444,13 @@ impl CodePage {
             .child(name_col)
             .child(div().flex_1().min_w_0().truncate().text_color(color(p.fg_muted)).child(msg))
             .child(
-                div().w(px(120.)).flex_none().whitespace_nowrap().text_right().text_color(color(p.fg_muted)).child(ago),
+                div()
+                    .w(px(120.))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .text_color(color(p.fg_muted))
+                    .children(ago),
             )
             .into_any_element()
     }
