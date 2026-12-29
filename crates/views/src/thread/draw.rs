@@ -753,7 +753,7 @@ impl ThreadPage {
                     .min_h(px(32.))
                     .text_color(color(p.fg_muted))
                     .child(div().text_color(color(p.fg_default)).child(who))
-                    .child(format!("{others}added {count} commits {when}")),
+                    .child(format!("{others}added {count} {} {when}", if count == 1 { "commit" } else { "commits" })),
             )
             .into_any_element()
     }

@@ -31,7 +31,11 @@ fn space_words(space: &Space, before: Option<u64>) -> String {
         }
     };
     if space.leftovers > 0 {
-        words += &format!(", {} files left over from something that was interrupted", grouped(space.leftovers));
+        words += &format!(
+            ", {} {} left over from something that was interrupted",
+            grouped(space.leftovers),
+            if space.leftovers == 1 { "file" } else { "files" }
+        );
     }
     words.push('.');
     if let Some(before) = before.filter(|&b| b != space.bytes) {
