@@ -115,6 +115,17 @@ impl General {
         )
     }
 
+    fn history_row(&self, record: bool, cx: &App) -> Div {
+        toggle_row(
+            "Record page history",
+            "Save future page visits on this device.",
+            &["history", "record"],
+            record,
+            false,
+            cx,
+        )
+    }
+
     fn updates_row(&self, check: bool, cx: &App) -> Div {
         toggle_row(
             "Check for updates",
@@ -131,6 +142,7 @@ impl General {
         Some(match file_key {
             "tabs.first" => self.tab_row(Tab::First, &s.tabs.first, cx),
             "tabs.new" => self.tab_row(Tab::New, &s.tabs.new, cx),
+            "history.record" => self.history_row(s.history.record, cx),
             "tabs.restore" => self.restore_row(s.tabs.restore, cx),
             "offline.ask" => self.offline_row(s.offline.ask, cx),
             "updates.check" => self.updates_row(s.updates.check, cx),
@@ -224,8 +236,13 @@ impl Render for General {
             );
         let file = group("Settings file", cx).child(settings_file(cx)).child(actions);
         let offline = group("Offline", cx).child(self.offline_row(s.offline.ask, cx));
-        let groups =
-            [group("Tabs", cx).children(tabs).child(restore), offline, self.updates(s.updates.check, cx), file];
+        let groups = [
+            group("Tabs", cx).children(tabs).child(restore),
+            group("History", cx).child(self.history_row(s.history.record, cx)),
+            offline,
+            self.updates(s.updates.check, cx),
+            file,
+        ];
         page("general-settings", groups, cx).track_focus(&self.focus)
     }
 }

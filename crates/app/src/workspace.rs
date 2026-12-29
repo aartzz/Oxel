@@ -450,6 +450,7 @@ struct Tab {
     mark: Option<Mark>,
     /// Whether the current place has been recorded in browsing history.
     recorded: bool,
+    history_generation: Option<u64>,
     /// Last title seen from `page`, so late-arriving titles update history once.
     last_title: SharedString,
     _observe: Option<Subscription>,
@@ -477,6 +478,7 @@ impl Tab {
             page: None,
             mark: None,
             recorded: false,
+            history_generation: None,
             last_title: SharedString::default(),
             _observe: None,
             back: vec![],
@@ -646,6 +648,7 @@ impl Workspace {
                 let mut tab = Tab::new(place);
                 // Restored tabs were visited in an earlier session.
                 tab.recorded = true;
+                tab.history_generation = views::history::capture(cx);
                 tab
             })
             .collect();
@@ -1428,7 +1431,12 @@ impl Workspace {
                 let title = page.title(cx);
                 if title != tab.last_title && !title.is_empty() {
                     tab.last_title = title.clone();
-                    titles.push((tab.place.clone(), title));
+                    if tab.recorded
+                        && tab.history_generation.is_some()
+                        && tab.history_generation == views::history::capture(cx)
+                    {
+                        titles.push((tab.place.clone(), title));
+                    }
                 }
             }
         }
@@ -1524,6 +1532,7 @@ impl Workspace {
             let tab = &mut self.tabs[self.active];
             let title = tab.page.as_ref().map_or_else(|| tab.place.route.title().into(), |page| page.title(cx));
             tab.recorded = true;
+            tab.history_generation = views::history::capture(cx);
             tab.last_title = title.clone();
             let place = tab.place.clone();
             views::history::record(place, title.to_string(), cx);

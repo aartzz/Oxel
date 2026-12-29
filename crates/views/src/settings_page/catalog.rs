@@ -90,6 +90,16 @@ pub const CATALOG: &[SettingMeta] = &[
     },
     SettingMeta {
         section: AppSettings::General,
+        heading: "History",
+        title: "Record page history",
+        help: "Save future page visits on this device.",
+        key: &["history", "record"],
+        file_key: "history.record",
+        default_text: "On",
+        is_changed: |s| !s.history.record,
+    },
+    SettingMeta {
+        section: AppSettings::General,
         heading: "Updates",
         title: "Check for updates",
         help: "Look on GitHub once a day for a newer version.",

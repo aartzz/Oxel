@@ -371,8 +371,21 @@ pub fn forget_signed_out(cx: &mut App) {
     }
 }
 
+pub fn capture(cx: &App) -> Option<u64> {
+    let hub = hub(cx).read(cx);
+    hub.settings.history.record.then_some(hub.history_generation)
+}
+
+fn toggle(cx: &mut App) {
+    let record = capture(cx).is_none();
+    hub(cx).clone().update(cx, |hub, cx| hub.set(&["history", "record"], record, cx));
+}
+
 /// Records a page visit and schedules a background save at most once every few seconds.
 pub fn record(place: Place, title: String, cx: &mut App) {
+    if capture(cx).is_none() {
+        return;
+    }
     ensure_loaded(cx);
     let changed = {
         let state = cx.global_mut::<HistoryState>();
@@ -392,6 +405,9 @@ pub fn record(place: Place, title: String, cx: &mut App) {
 
 /// Updates the recorded title of a page once the page finishes loading it.
 pub fn update_title(place: &Place, title: &str, cx: &mut App) {
+    if capture(cx).is_none() {
+        return;
+    }
     ensure_loaded(cx);
     let changed = {
         let state = cx.global_mut::<HistoryState>();
@@ -891,6 +907,16 @@ impl Render for HistoryPage {
                                 hstack(12.)
                                     .child(octicon(Octicon::History, p.fg_muted).size(px(20.)))
                                     .child(heading("History"))
+                                    .child(
+                                        Button::new("toggle-history")
+                                            .small()
+                                            .label(if capture(cx).is_some() {
+                                                "Pause history"
+                                            } else {
+                                                "Resume history"
+                                            })
+                                            .on_click(|_, _, cx| toggle(cx)),
+                                    )
                                     .when(total > 0, |d| d.child(counter(total, p))),
                             )
                             .when(total > 0, |d| {
@@ -907,6 +933,13 @@ impl Render for HistoryPage {
                             .flex_none()
                             .child(Input::new(&self.query).small().cleanable(true).aria_label("Filter history")),
                     )
+                    .when(capture(cx).is_none(), |d| {
+                        d.child(
+                            div()
+                                .text_color(color(p.fg_muted))
+                                .child("History paused. Open tabs, cached pages and recent searches are still saved."),
+                        )
+                    })
                     .when(uncleared, |d| {
                         d.child(
                             hstack(8.)
@@ -1061,6 +1094,30 @@ mod tests {
         assert!(gate.write_if_newer(&store, 2, &History::default()).unwrap());
         assert!(!gate.write_if_newer(&store, 1, &old_snapshot).unwrap());
         assert!(History::load(&store).entries.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn pausing_prevents_visits_and_invalidates_late_titles(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&User { id: 1, login: "ana".into(), ..Default::default() }).unwrap();
+        testing::start(store, dir.path(), cx);
+        cx.update(|cx| {
+            let first = place(1, Route::Repo("acme/rocket".into()));
+            record(first.clone(), "First".into(), cx);
+            let generation = capture(cx);
+            toggle(cx);
+            assert!(capture(cx).is_none());
+            update_title(&first, "Late", cx);
+            record(place(1, Route::Repo("other/private".into())), "Hidden".into(), cx);
+            toggle(cx);
+            assert!(capture(cx).is_some());
+            assert_ne!(generation, capture(cx));
+            record(place(1, Route::Repo("acme/new".into())), "Last".into(), cx);
+            let history = current_history(cx).0;
+            assert_eq!(history.entries.len(), 2);
+            assert!(history.entries.iter().any(|entry| entry.title == "First"));
+        });
     }
 
     #[gpui_kit::test]

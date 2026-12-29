@@ -46,6 +46,7 @@ pub struct Hub {
     /// The page on screen, `None` while the window can't be seen.
     pub(crate) front: Option<EntityId>,
     pub settings: Settings,
+    pub history_generation: u64,
     /// What is wrong with the settings file, in words for the user.
     pub settings_problems: Vec<String>,
     pub settings_file: SettingsFile,
@@ -148,6 +149,7 @@ impl Hub {
                 engine,
                 front: None,
                 settings: Settings::default(),
+                history_generation: 0,
                 settings_problems: vec![],
                 settings_file,
                 rounds: HashMap::new(),
@@ -238,6 +240,9 @@ impl Hub {
     pub fn reload_settings(&mut self) {
         let (settings, problems) = self.settings_file.current();
         ui::time::set_full_dates(settings.dates == settings::Dates::Full);
+        if self.settings.history.record != settings.history.record {
+            self.history_generation = self.history_generation.saturating_add(1);
+        }
         self.settings = settings;
         self.settings_problems = problems.iter().map(|p| format!("Line {}: {}", p.line, p.message)).collect();
     }

@@ -154,7 +154,7 @@ cfg_enum! {
 }
 cfg_struct! {
     #[derive(Default, Eq)] SavedSearch { query: String, icon: String, color: String, alert: bool }
-    #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, offline: Offline, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
+    #[derive(Default)] Settings { merge: Merge, diff: Diff, dates: Dates, theme: Theme, tabs: Tabs, font: Font, density: Density, global_shortcut: String, inbox: Inbox, reviews: Reviews, history: History, alerts: Alerts, keys: BTreeMap<String, String>, rules: Vec<Rule>, updates: Updates, offline: Offline, git: Git, gh: Gh, filters: BTreeMap<String, String>, searches: Vec<(String, SavedSearch)>, replies: BTreeMap<String, String> }
     #[derive(Eq)] Diff { view: DiffView, tab_width: u8, hide_whitespace: bool, context: u8 }
     #[derive(Eq)] Theme { mode: Mode, light: String, dark: String, accent: String, accent_links: bool, graph: Graph }
     #[derive(Eq)] Tabs { first: Start, new: Start, restore: Restore }
@@ -165,6 +165,7 @@ cfg_struct! {
         /// Whether line comments wait in Oxel alone until the review is sent, instead of in a pending review on GitHub.
         keep_drafts_local: bool,
     }
+    #[derive(Eq)] History { record: bool }
     #[derive(Eq)] Alerts { enabled: bool, review_requests: bool, mentions: bool, failed_checks: bool }
     #[derive(Eq)] Updates { check: bool }
     #[derive(Default, Eq)] Offline { ask: Hold }
@@ -180,6 +181,7 @@ defaults!(
     Font => Self { ui: None, code: None, size: 14.0, code_size: 12.0, ligatures: true },
     Inbox => Self { group_by: GroupBy::Date, mark_read_on_open: true },
     Reviews => Self { keep_drafts_local: false },
+    History => Self { record: true },
     Alerts => Self { enabled: true, review_requests: true, mentions: true, failed_checks: true },
     Updates => Self { check: true },
     Git => Self { folders: vec![], hidden: vec![], initial_branch: String::new(), editor: String::new(), message_command: String::new(), pull: PullMode::Merge, fetch_every: 10, push_after_commit: false, checks: Checks::default() },
@@ -393,6 +395,12 @@ impl Settings {
                     "mark_read_on_open" => c.bool(&mut s.inbox.mark_read_on_open, "inbox.mark_read_on_open", v, sp)),
                 "reviews" => walk!(c, "reviews", item, sp, |c, k, v, sp|
                     "keep_drafts_local" => c.bool(&mut s.reviews.keep_drafts_local, "reviews.keep_drafts_local", v, sp)),
+                "history" => walk!(c, "history", item, sp, |c, k, v, sp|
+                    "record" => {
+                        s.history.record = false;
+                        c.bool(&mut s.history.record, "history.record", v, sp);
+                    },
+                ),
                 "alerts" => walk!(c, "alerts", item, sp, |c, k, v, sp|
                     "enabled" => c.bool(&mut s.alerts.enabled, "alerts.enabled", v, sp),
                     "review_requests" => c.bool(&mut s.alerts.review_requests, "alerts.review_requests", v, sp),
@@ -647,4 +655,15 @@ fn an_initial_branch_can_be_set_or_left_to_git() {
     let (s, problems) = Settings::parse("[git]\ninitial_branch=false");
     assert_eq!(problems.len(), 1);
     assert!(s.git.initial_branch.is_empty());
+}
+
+#[test]
+fn history_defaults_to_recording_and_pauses_on_an_invalid_value() {
+    assert!(Settings::parse("").0.history.record);
+    let (settings, problems) = Settings::parse("history.record = 1");
+    assert!(!settings.history.record);
+    assert!(!problems.is_empty());
+    let (settings, problems) = Settings::parse("history.record = false");
+    assert!(!settings.history.record);
+    assert!(problems.is_empty());
 }
