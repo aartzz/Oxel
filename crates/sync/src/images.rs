@@ -257,8 +257,38 @@ impl Inner {
             .build()
             .into();
         loop {
-            let job = self.wait(None, |s| if s.stop { Some(None) } else { s.images.queue.pop_front().map(Some) });
-            let Some(Some((account, url))) = job else { return };
+            let job = {
+                let mut state = self.state();
+                loop {
+                    if state.stop {
+                        return;
+                    }
+                    let now = Instant::now();
+                    let due: Vec<_> =
+                        state.images.refresh.iter().filter(|(_, at)| **at <= now).map(|(id, _)| id.clone()).collect();
+                    for id in due {
+                        state.images.refresh.remove(&id);
+                        if state.images.known.contains_key(&id) {
+                            state.images.queue.push_back(id);
+                        }
+                    }
+                    if let Some(job) = state.images.queue.pop_front() {
+                        break Some(job);
+                    }
+                    let next = state.images.refresh.values().min().copied();
+                    state = match next {
+                        Some(at) => {
+                            let wait = at.saturating_duration_since(Instant::now());
+                            if wait.is_zero() {
+                                continue;
+                            }
+                            self.wake.wait_timeout(state, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0
+                        }
+                        None => self.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner),
+                    };
+                }
+            };
+            let Some((account, url)) = job else { return };
             let file = self.image_file(account, &url);
             let load = || {
                 let mut current = url.clone();
@@ -308,13 +338,17 @@ impl Inner {
                 let _ = std::fs::remove_file(drawn(&file));
                 continue;
             }
-            if saved.is_none() || matches!(source, Some(RepositoryImage::Badge(_))) {
+            let failed = saved.is_none();
+            if failed || matches!(source, Some(RepositoryImage::Badge(_))) {
                 state.images.refresh.insert(id.clone(), Instant::now() + Duration::from_secs(60));
             }
-            if saved.is_some() {
-                state.images.known.insert(id, saved);
+            if let Some(saved) = saved {
+                state.images.known.insert(id, Some(saved));
                 drop(state);
                 self.store.announce(Change::Image(url));
+            } else if failed {
+                drop(state);
+                self.wake.notify_all();
             }
         }
     }
@@ -366,5 +400,46 @@ mod tests {
         ] {
             assert!(!is_github(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_failed_image_is_fetched_again_after_its_refresh_time() {
+        use github::{
+            auth::{Tokens, now},
+            models::User,
+            vault::{MemoryVault, Vault},
+        };
+
+        let github = testkit::FakeGitHub::start();
+        let access = github.add_user(1, "ana");
+        let vault = Arc::new(MemoryVault::default());
+        vault
+            .save(1, &Tokens { access, refresh: None, expires_at: Some(now() + 9999), scopes: String::new() })
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(store::Store::open(&dir.path().join("oxel.db")).unwrap());
+        store.save_account(&User { id: 1, login: "ana".into(), ..Default::default() }).unwrap();
+        let mut config = crate::Config::new(dir.path().into());
+        config.web = github.url();
+        config.api = github.url();
+        let engine = crate::Engine::start(store, vault, config);
+        let url = github
+            .add_asset("badge.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#.to_vec());
+        github.set_offline(true);
+        assert!(engine.image(1, &url).is_none());
+        let id = (1, url.clone());
+        let until = |what: &str, mut done: impl FnMut() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(8), "waited too long for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until("the failed fetch", || engine.inner.state().images.refresh.contains_key(&id));
+        github.set_offline(false);
+        engine.inner.state().images.refresh.insert(id.clone(), Instant::now());
+        engine.inner.wake.notify_all();
+        // No render calls engine.image() again; the image thread must retry on its own.
+        until("the retry", || matches!(engine.inner.state().images.known.get(&id), Some(Some(_))));
     }
 }
